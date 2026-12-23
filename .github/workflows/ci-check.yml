@@ -1,0 +1,31 @@
+name: check
+on:
+  push:
+    branches: ['ci/copy-url']
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixed, baseline]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: corepack enable && yarn install --immutable
+      - name: Revert source to upstream
+        if: matrix.mode == 'baseline'
+        run: git fetch -q --depth 1 https://github.com/planttheidea/fast-copy main && git checkout FETCH_HEAD -- src
+      - run: yarn test
+      - if: ${{ !cancelled() }}
+        run: yarn format:check --log-level=warn; yarn prettier README.md src __tests__ --check
+      - if: ${{ !cancelled() }}
+        run: yarn typecheck
+      - if: ${{ !cancelled() }}
+        run: yarn lint
+      - if: ${{ !cancelled() }}
+        run: yarn build
