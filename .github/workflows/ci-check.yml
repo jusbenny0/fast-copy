@@ -1,0 +1,46 @@
+name: check
+on:
+  push:
+    branches: ['ci/copy-url-v2']
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixed, baseline]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: corepack enable && yarn install --immutable
+      - name: Revert source to upstream
+        if: matrix.mode == 'baseline'
+        run: git fetch -q --depth 1 https://github.com/planttheidea/fast-copy main && git checkout FETCH_HEAD -- src
+      - run: yarn test
+      - if: ${{ !cancelled() }}
+        run: yarn prettier README.md src __tests__ --check
+      - if: ${{ !cancelled() }}
+        run: yarn typecheck
+      - if: ${{ !cancelled() }}
+        run: yarn lint
+      - if: ${{ !cancelled() }}
+        run: yarn build
+      - name: Chrome
+        if: ${{ !cancelled() }}
+        run: |
+          find dist -type f
+          f=$(find dist/umd -name '*.js' -o -name '*.cjs' | head -1)
+          cat > page.html <<'H'
+          <body><script>window.onerror=(m)=>{document.body.append('ERR '+m)}</script><script src="bundle.js"></script><script>
+          const c=window['fast-copy'];
+          const t=(f)=>{try{return String(f())}catch(e){return 'THROWS '+e.message}};
+          document.body.textContent='RESULT params=['+t(()=>c.copy(new URLSearchParams('a=1&b=2')))+'] url=['+t(()=>c.copy(new URL('https://example.com/?a=1')).href)+']';
+          </script></body>
+          H
+          cp "$f" bundle.js
+          python3 -m http.server 8123 & sleep 2
+          google-chrome --headless --no-sandbox --dump-dom http://localhost:8123/page.html | grep -E 'RESULT|ERR'
