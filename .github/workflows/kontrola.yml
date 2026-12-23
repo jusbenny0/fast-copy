@@ -1,0 +1,63 @@
+name: kontrola
+on: { push: { branches: ['ci/kontrola-url'] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, package-manager-cache: false }
+      - run: corepack enable && yarn install --immutable
+      - run: |
+          git fetch -q --depth 1 https://github.com/planttheidea/fast-copy main && git rev-parse FETCH_HEAD
+          yarn build && cp -r dist out-fix
+          git checkout FETCH_HEAD -- src && yarn build && cp -r dist out-base
+          git checkout HEAD -- src
+          for v in base fix; do for f in $(cd out-$v; find . -name '*.js' -o -name '*.mjs' -o -name '*.cjs'); do echo "$v $f $(wc -c < out-$v/$f) gz $(gzip -9c out-$v/$f | wc -c)"; done; done
+          diff -r out-base out-fix -q; diff <(cd out-base; cat es/index.d.mts) <(cd out-fix; cat es/index.d.mts) && echo types-index-same
+          ls out-fix/umd out-fix/es
+      - uses: actions/upload-artifact@v7
+        with: { name: out, path: "out-*" }
+  node:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { node: [18, 20, 22, 24] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "${{ matrix.node }}", package-manager-cache: false }
+      - uses: actions/download-artifact@v8
+        with: { name: out }
+      - run: |
+          rm -f package.json yarn.lock
+          mkdir -p /tmp/m && cd /tmp/m && npm init -y >/dev/null && npm i --no-audit --no-fund whatwg-url@14.2.0 jsdom@24.1.3 core-js-pure@3.40.0 esbuild@0.25.0 react-native@0.79.0 --legacy-peer-deps --ignore-scripts=false > npm.log 2>&1 || tail npm.log
+          cp -r $GITHUB_WORKSPACE/kontrola $GITHUB_WORKSPACE/out-* /tmp/m/
+          ls node_modules/react-native/Libraries/Blob/
+          npx esbuild node_modules/react-native/Libraries/Blob/URL.js --bundle --loader:.js=ts --platform=node --format=cjs --external:'*NativeBlobModule' --outfile=kontrola/rn-url.cjs || true
+          sed -i -E 's#require\("[^"]*NativeBlobModule"\)#({default:null})#' kontrola/rn-url.cjs || true
+          node kontrola/node.mjs bench
+  browsers:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, package-manager-cache: false }
+      - uses: actions/download-artifact@v8
+        with: { name: out }
+      - run: |
+          rm -f package.json yarn.lock; npm init -y >/dev/null; npm i playwright@latest --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox webkit > pw.log 2>&1 || tail pw.log
+          node kontrola/browser.mjs
+  tests:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { node: [20, 22, 24], src: [fix, base] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "${{ matrix.node }}", package-manager-cache: false }
+      - run: corepack enable && yarn install --immutable
+      - if: matrix.src == 'base'
+        run: git fetch -q --depth 1 https://github.com/planttheidea/fast-copy main && git checkout FETCH_HEAD -- src __tests__
+      - run: node -v; NO_COLOR=1 yarn test
